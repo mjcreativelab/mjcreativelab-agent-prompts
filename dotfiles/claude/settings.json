@@ -1,4 +1,8 @@
 {
+  "env": {
+    "CLAUDE_CODE_SUBAGENT_MODEL": "haiku",
+    "AR_DISABLE_SIMPLIFY_GATE": "1"
+  },
   "permissions": {
     "allow": [
       "Bash(git fetch:*)",
@@ -20,15 +24,13 @@
       "mcp__claude_ai_Atlassian__getJiraIssue",
       "mcp__claude_ai_Atlassian__searchJiraIssuesUsingJql"
     ],
+    "blockReadsOutsideWorkingDirectories": true,
     "additionalDirectories": [
+      "~/.agents/skills",
       "/tmp"
     ]
   },
   "model": "sonnet",
-  "env": {
-    "CLAUDE_CODE_SUBAGENT_MODEL": "haiku",
-    "CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1"
-  },
   "hooks": {
     "PreToolUse": [
       {
@@ -136,7 +138,8 @@
     "security-guidance@claude-plugins-official": true,
     "claude-code-setup@claude-plugins-official": true,
     "andrej-karpathy-skills@karpathy-skills": true,
-    "pyright-lsp@claude-plugins-official": true
+    "pyright-lsp@claude-plugins-official": true,
+    "pstack@cursor-plugins": true
   },
   "extraKnownMarketplaces": {
     "anthropic-agent-skills": {
@@ -171,12 +174,41 @@
         "source": "github",
         "repo": "forrestchang/andrej-karpathy-skills"
       }
+    },
+    "cursor-plugins": {
+      "source": {
+        "source": "github",
+        "repo": "cursor/plugins"
+      }
+    }
+  },
+  "sandbox": {
+    "filesystem": {
+      "allowWrite": [
+        "~/Library/pnpm",
+        "~/Library/Caches/pnpm"
+      ],
+      "allowRead": [
+        "~/.local/share/mise",
+        "~/.local/state/mise",
+        "~/.config/mise",
+        "~/Library/Caches/mise",
+        "~/Library/pnpm",
+        "~/Library/Caches/pnpm",
+        "~/.cache/node/corepack"
+      ]
     }
   },
   "effortLevel": "high",
   "modelSettings": {
     "claude-opus-5-5": {
-      "effortLevel": "xhigh"
+      "effortLevel": "high"
+    },
+    "claude-sonnet-5-5": {
+      "effortLevel": "medium"
+    },
+    "claude-fable-5-2": {
+      "effortLevel": "medium"
     }
   },
   "advisorModel": "opus",

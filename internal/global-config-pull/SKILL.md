@@ -26,6 +26,7 @@ metadata:
 **除外（同期しない）:**
 
 - 秘密情報: `.credentials.json`・`remote-settings.json`（認証情報・リモート管理設定。リポジトリに置かない）・`.config-sync-exclude`（サニタイズ対象の marketplace 名を書くローカル限定ファイル。手順 3 参照）・`.zozo-guidelines-url`（ZOZO社の開発ガイドライン Confluence ページの実 URL。社内情報のためリポジトリに置かない。CLAUDE.md の「ZOZO社の開発ガイドライン準拠」ルールから参照される）
+- 非公開の設定値: `settings.json` の `autoMode` キー（手順 3 で除去。push は live の値を保持する）
 - 非公開の指示: `private/`（公開しない指示本文の置き場。`~/.claude/CLAUDE.md` から `@~/.claude/private/<ファイル>.md` で import するため、ミラーには import 行だけが載り本文は載らない）
 - 配布物: `skills/`（npx skills / plugin marketplace の install 先。手書き設定ではなく各配布元リポジトリが正本）
 - 状態・キャッシュ: `projects/`・`plugins/`・`backups/`・`cache/`・`chrome/`（Claude in Chrome の native host wrapper。CLI が自動生成しマシン固有の絶対パスとバージョンを埋め込む）・`debug/`・`downloads/`・`file-history/`・`ide/`・`paste-cache/`・`session-env/`・`sessions/`・`shell-snapshots/`・`tasks/`・`telemetry/`・`auto-resume/`・`security/`・`.cc-writes/`・`bridge-spawn/`・`daemon/`・`daemon.log`・`feedback/`・`jobs/`・`seed-admin/`・`state/`（バックグラウンドセッション・Remote Control・フィードバック下書き等の実行時状態）・`hooks/.logs/`（hook の実行ログ。手順 1 の rsync で除外）・`history.jsonl`・`stats-cache.json`・`gh-pr-status-cache.json`・`security_warnings_state_*.json`・`mcp-needs-auth-cache.json`・`.last-*`・`*.bak.*`・`.DS_Store`
@@ -67,7 +68,10 @@ metadata:
      echo "除外ファイルなし: サニタイズ未実施。live の marketplace 一覧:"
      jq -r '.extraKnownMarketplaces // {} | keys[]' ~/.claude/settings.json
    fi
+   jq 'del(.autoMode)' dotfiles/claude/settings.json > "${TMPDIR:-/tmp}/settings-noauto.json" \
+     && mv "${TMPDIR:-/tmp}/settings-noauto.json" dotfiles/claude/settings.json
    ```
+   `autoMode`（auto モードの分類器に渡す環境説明と許可ルール）は、除外ファイルの有無にかかわらずミラーから丸ごと除く。社内のホスト名・クラウドのプロジェクト ID・社内プロジェクトのスクリプト名など、利用者の作業環境そのものを書く欄のため。push は live の `autoMode` をそのまま保持する（対の実装）。
    除去されるのは `enabledPlugins` の `"<plugin>@<marketplace>"` エントリと `extraKnownMarketplaces` の同名キー。**live 側（`~/.claude/settings.json`）は変更しない**ため手元の動作に影響はなく、`global-config-push` は反映時に live の該当エントリを保持する（両スキルで対の実装。片方だけ変えない）。除外ファイルが無い場合は**サニタイズ未実施のまま先へ進めない**: 表示された marketplace 一覧に非公開のものがないかユーザーに確認し（`AskUserQuestion`）、あれば除外ファイルを作ってから本手順をやり直す。すべて公開なら、コメント行だけの除外ファイルを作って以後の確認を省く（除外ファイルは push のマージでも使われ、無いと live の非公開 marketplace が push で消える）。
 
 4. **秘密情報チェック（Security ルール準拠）:** ミラーに実トークン・API キー等の値が混入していないか確認する:

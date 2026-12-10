@@ -19,7 +19,7 @@ pull（global-config-pull）と同一。ミラー側に存在するものだけ�
 
 push は追加・上書きのみ行い、`~/.claude/` 側にしかないファイルは削除しない（ローカル限定ファイルの保護。削除の反映＝ミラー同期は pull 側のみ）。`~/.claude/private/`（公開しない指示本文。CLAUDE.md から `@` import する）はミラーに無いため push も触らない。CLAUDE.md を上書きしても import 行は残り、本文は `private/` 側に残る。
 
-`settings.json` だけは単純コピーではなく**マージ**で反映する（手順 3）。pull 側がミラー作成時に (a) `$HOME` を `~` へ正規化し、(b) `~/.claude/.config-sync-exclude` に列挙した非公開 marketplace のエントリを除去しているため、そのまま上書きすると live の絶対パスが `~` リテラルに化け、社内 marketplace の設定が消えるため。除外ファイルが無いとマージで保持する対象が空になり、live の非公開 marketplace が消える。無い場合は push の前に pull 手順 3 と同じ確認を行い、除外ファイルを作る。
+`settings.json` だけは単純コピーではなく**マージ**で反映する（手順 3）。pull 側がミラー作成時に (a) `$HOME` を `~` へ正規化し、(b) `~/.claude/.config-sync-exclude` に列挙した非公開 marketplace のエントリを除去し、(c) `autoMode` キーを丸ごと除去しているため、そのまま上書きすると live の絶対パスが `~` リテラルに化け、社内 marketplace の設定と auto モードの環境説明・許可ルールが消えるため。除外ファイルが無いとマージで保持する対象が空になり、live の非公開 marketplace が消える。無い場合は push の前に pull 手順 3 と同じ確認を行い、除外ファイルを作る。
 
 ## 手順
 
@@ -58,7 +58,7 @@ push は追加・上書きのみ行い、`~/.claude/` 側にしかないファ�
    chmod +x ~/.claude/hooks/*.sh ~/.claude/statusline-command.sh 2>/dev/null || true
    ```
 
-   `settings.json` は **`~` の展開 + 非公開 marketplace の保持**を行ってから反映する（`jq` が必要。live 側が無い初回はミラーをそのまま置く）:
+   `settings.json` は **`~` の展開 + 非公開 marketplace と `autoMode` の保持**を行ってから反映する（`jq` が必要。live 側が無い初回はミラーをそのまま置く）:
    ```bash
    MIRROR=dotfiles/claude/settings.json
    if [ -f "$MIRROR" ]; then
@@ -72,6 +72,7 @@ push は追加・上書きのみ行い、`~/.claude/` 側にしかないファ�
          | $mirror
          | .enabledPlugins = (($mirror.enabledPlugins // {}) + (($live.enabledPlugins // {}) | with_entries((.key | split("@") | last) as $m | select(($mps | index($m)) != null))))
          | .extraKnownMarketplaces = (($mirror.extraKnownMarketplaces // {}) + (($live.extraKnownMarketplaces // {}) | with_entries(.key as $k | select(($mps | index($k)) != null))))
+         | (if $live | has("autoMode") then .autoMode = $live.autoMode else del(.autoMode) end)
        ' "$TMP" ~/.claude/settings.json > "${TMP}.merged" && mv "${TMP}.merged" "$TMP"
      fi
      jq -e . "$TMP" >/dev/null && cp "$TMP" ~/.claude/settings.json
@@ -91,5 +92,6 @@ push は追加・上書きのみ行い、`~/.claude/` 側にしかないファ�
    jq -e . ~/.claude/settings.json >/dev/null && echo "settings.json: 妥当な JSON"
    echo "live のみに残る非公開 marketplace: $(jq -r '.extraKnownMarketplaces | keys | join(",")' ~/.claude/settings.json)"
    grep -c '"~/' ~/.claude/settings.json | sed 's/^/live に残る ~ リテラル: /'
+   jq -r 'if has("autoMode") then "live の autoMode: あり" else "live の autoMode: なし" end' ~/.claude/settings.json
    ```
-   結果を日本語で報告する。バックアップパスも提示すること。ディレクトリの diff で `Only in ~/.claude/...` が出た場合は、ミラー対象外（ローカル限定）のファイルを示すだけなので、ミラー側ファイルが一致していれば反映は成功と判断してよい。`settings.json` は**マージ反映のためミラーと一致しないのが正常**で、確認すべきは「妥当な JSON であること」「非公開 marketplace が live に残っていること」「`~` リテラルが 0 件であること」の 3 点。
+   結果を日本語で報告する。バックアップパスも提示すること。ディレクトリの diff で `Only in ~/.claude/...` が出た場合は、ミラー対象外（ローカル限定）のファイルを示すだけなので、ミラー側ファイルが一致していれば反映は成功と判断してよい。`settings.json` は**マージ反映のためミラーと一致しないのが正常**で、確認すべきは「妥当な JSON であること」「非公開 marketplace が live に残っていること」「`~` リテラルが 0 件であること」「反映前に live にあった `autoMode` が残っていること」の 4 点。
