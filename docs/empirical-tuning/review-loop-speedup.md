@@ -339,3 +339,40 @@ Opus 化したレビュー役（#111）が過剰処理（サブエージェン�
 - 確認ラウンドの追加検出数と Judge の dismissed 率（#134 時点の opus 構成と比較）
 - 開発者（sonnet / high）の QA 不合格率・QA 修正回数と、fix の不採用率（QA が sonnet → opus になったため、#134 時点との差も見る）
 - 劣化が見られた場合の切り戻しは、レビュー役は `reviewModel` の 1 行、QA・probe-cleanup は各 `agent()` の `model` / `effort`
+
+## Issue #157 延長採用の根拠限定（段階 2。実装済み・実測待ち）
+
+### 動機
+
+#134 の重大度フロアでも、「Medium」は読解だけの指摘を含み、採用されるたびに `cleanStreak` が 0 に戻る。再現した失敗やシナリオ違反のような「動かぬ根拠」を持つ指摘だけがループを延長し、それ以外は修正・テストはするが収束をリセットしない形に絞る。
+
+### 規則（before / after）
+
+| | before（#134） | after（#157） |
+|---|---|---|
+| クリーン判定 | 指摘 0 / 真の欠陥 0 / High・Medium の採用 0 | 指摘 0 / 真の欠陥 0 / 延長採用 0 |
+| 延長採用 | High・Medium の採用 | High の採用（anchor 不問）、または実効 anchor が `exec` / `scenario` の Medium の採用 |
+| 収束リセットしない採用 | Low | Low、実効 anchor が `none` の Medium |
+| 変えない | dry-twice（連続 2 クリーン）・確認ラウンド・差分スコープ・観点・4 分類 | 同左 |
+
+実効 anchor は resolve が `exec` はそのまま、`scenario` は `args.scenarioIds` に `scenarioId` がある場合だけ `scenario`、それ以外は `none`。sip は `scenario` だけを有効とする（`exec` が届いても `none`）。
+
+### anchor の付け方（モード別）
+
+- resolve・敵対: Breaker の `verified: fail`（evidence に probe テストの失敗出力）を Judge が `exec` に引き継ぐ。失敗出力が無ければ `none`、`UNVERIFIED` は `exec` にしない。シナリオ違反と判断した反例は `scenario`
+- resolve・標準: レビュワーが自分で付ける。ファイルを書かない既存テスト・コマンドの実行（実行前後の作業ツリー指紋が一致することが条件）で再現できた指摘だけ `exec`。プローブテストの作成は Breaker だけ
+- sip（標準・敵対とも）: `exec` は無い。`scenario` は (a) 計画の手順が特定のシナリオ ID を満たせない、(b) 受け入れ基準・分岐条件に対応するシナリオが欠けている / 矛盾している、の場合に限る。plan-editor が成り立たない `scenario` を `none` に下げる
+
+### 採取項目（次回 dogfooding）
+
+- ラウンド数・総時間・総トークン（#134 節の表と同一 Issue 規模で比較）
+- `records[].adoptedByAnchor`（`exec` / `scenario` / `none` ごとの採用件数）と `adoptedBlocking`
+- 旧規則（`adoptedMajor`）なら非クリーンだったラウンドの数（ラウンド終了ログの「旧規則なら非クリーン」。段階 2 の効果を測る主指標）
+- `scenarioUnmatched`（`scenario` を付けたが `scenarioIds` と照合できなかった採用の件数。開発者の写し漏れ・ID の誤記の頻度）
+- レビュワーの再現実行による作業ツリーの変化（指紋不一致）の頻度（`records[].worktreeChanged` と返却の `worktreeDirty`。他グループの並列実行による誤検知の有無も見る）と、ラウンドの所要時間の増分（再現実行は 1 指摘につき最小のテスト 1 回・~3 分に制限）
+- 標準モードの `exec` 付与率と、確認ラウンドで追加検出された指摘の anchor（延長不足の兆候）
+- 収束ラウンド（2 回目のクリーン）で採用された `anchor: none` の Medium の件数（収束ラウンドの `records[]` の `adoptedMajor − adoptedBlocking`。High は常に延長採用なので、この差が延長採用にならなかった Medium の件数になる。既知の制約: この修正はどのレビューラウンドも通らず、最終 QA〔テストと受け入れ基準〕だけを経てマージされる。#134 では Low の局所修正に限られていた。件数が多い、またはこの修正由来の回帰が見つかった場合は、確認ラウンドの fix に Low と同じ「局所・無リスクのときだけ最小修正」の規律を足すことを検討する）
+
+### 段階 3 の判断
+
+段階 3（計画レビューの縮小など）に進むかは、上の実測を見て判断する。特に「旧規則なら非クリーン」のラウンドが多く、かつ確認ラウンド以降で `anchor: none` の Medium を見逃した形跡が無ければ、絞り込みが効いていると読める。

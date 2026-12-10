@@ -13,7 +13,7 @@ smart-issue-plan の **claude 系計画レビューループ**を担う役割別
 - **進捗の可視化**: IDE 拡張では `/workflows` の進捗表示が使えないため、`log()` で開始日時・進捗・ラウンド結果を可視化する。時刻の取得は 2 系統（スクリプト自身は時刻を生成できない）:
   - **開始日時**: オーケストレーターが起動直前に `TZ=Asia/Tokyo date '+%Y-%m-%d %H:%M:%S'` を実測し、`args.startedAt` として渡す（省略可）。スクリプトは冒頭の開始ログに使う。**ログ表示専用で、`agent()` のプロンプトへは埋め込まない**（resume 時に `agent()` の (prompt, opts) キャッシュ一致を保つため）
   - **途中経過の時刻**: 各 `agent()` はプロンプト末尾の共通指示（`TAIL_NOTE`）で `TZ=Asia/Tokyo date '+%Y-%m-%d %H:%M:%S'` を実行し、結果を構造化出力の `nowJst`（共通フィールド。`NOW_JST_FIELD`）として返す。スクリプトは完了ログ（`log(`[YYYY-MM-DD hh:mm:ss JST] ...`)`）に使うほか、直近値を `lastJst` に保持して次のラウンド開始・judge 起動などの開始ログに使う（`parallel()` バッチは各結果の `nowJst` の最大値を完了時刻とする）
-  - **ラウンド結果**: 各レビューラウンドの終了時に、指摘 / 裁定の内訳（真の欠陥・仕様未定・除外件数）と各指摘のタイトル・重大度、plan-editor の採用 / 不採用を `log()` で出力する（件数上限つき）。新しい `agent()` 呼び出しを追加する場合もこの規約に従う
+  - **ラウンド結果**: 各レビューラウンドの終了時に、指摘 / 裁定の内訳（真の欠陥・仕様未定・除外件数）と各指摘のタイトル・重大度・根拠の種類（`anchor`）、plan-editor の採用 / 不採用（延長採用の件数と anchor 別の内訳を含む）を `log()` で出力する（件数上限つき）。新しい `agent()` 呼び出しを追加する場合もこの規約に従う
 - **プロンプトは英語・出力は日本語**: `agent()` に渡すプロンプト本文・スキーマ `description` は英語で記述する（指示追従の精度向上）。ユーザーが読む内容 — 構造化出力の中身・引き継ぎファイル（plan.md / breaker-round-*.md 等）・`log()` 文字列・`meta`・カテゴリ enum 値（`真の欠陥` / `仕様未定` / `低優先度` / `ノイズ`）— は日本語のまま（`TAIL_NOTE` が日本語出力を指示する）
 - ツール結果に返る `scriptPath` を控えておくと、同じ雛形の再起動（レビューセット続行など）は `{scriptPath, args}` で再送できる。中断・失敗からの再開は `resumeFromRunId` を使う
 
@@ -51,7 +51,7 @@ smart-issue-plan の **claude 系計画レビューループ**を担う役割別
 
 ## 雛形: 計画レビューセット（sip-plan-review-set）
 
-1 セット = 最大 3 ラウンド。「レビュー（標準: レビュワー / 敵対: Breaker→Judge）→ plan-editor の採用判定・計画修正」を収束（High/Medium 採用 0 のクリーンが連続 2 回）まで回して返る。収束時は最終 QA を回さず、オーケストレーターがそのまま `plan.md` を投稿する（計画にはテスト対象コードが無いため）。3 ラウンドごとの続行確認はオーケストレーターがセット間に行う。
+1 セット = 最大 3 ラウンド。「レビュー（標準: レビュワー / 敵対: Breaker→Judge）→ plan-editor の採用判定・計画修正」を収束（延長採用 0 のクリーンが連続 2 回。延長採用 = High の採用、または根拠 `anchor` が計画のシナリオ違反〔`scenario`〕の Medium の採用）まで回して返る。収束時は最終 QA を回さず、オーケストレーターがそのまま `plan.md` を投稿する（計画にはテスト対象コードが無いため）。3 ラウンドごとの続行確認はオーケストレーターがセット間に行う。
 
 `args`: `{ workDir, issueNumber, mode, startRound, priorSummary, cleanStreak, securityAudit, securityReason, startedAt }`
 （`mode`: `'standard' | 'adversarial'`。`startRound`: 通算ラウンドの開始値（1, 4, 7, …）。`priorSummary`: 前セットまでの経緯要約（初回は空文字）。`cleanStreak`: 連続クリーンラウンド数の引き継ぎ値（初回は 0 / 省略可。前セットが `cleanStreak: 1` で 3 ラウンド上限に達した場合、続行セットへ渡すと round 1 が差分スコープ解除の確認ラウンドになり dry-twice 収束がセット境界を跨いで機能する）。`securityAudit`: セキュリティ自動発動時の初回セットのみ true。`securityReason`: 自動発動の理由〔検出したシグナル〕。監査役プロンプトに埋め込まれるため `securityAudit: true` のときは必ず渡す。`startedAt`: 起動直前にオーケストレーターが `TZ=Asia/Tokyo date '+%Y-%m-%d %H:%M:%S'` で実測した開始日時〔開始ログ表示専用・省略可。継続セットの再起動でも再実測して渡す。`agent()` プロンプトへは埋め込まれないため resume のキャッシュ一致に影響しない〕）
@@ -87,13 +87,15 @@ const FINDINGS_SCHEMA = {
       type: 'array',
       items: {
         type: 'object',
-        required: ['title', 'severity', 'basis', 'detail'],
+        required: ['title', 'severity', 'basis', 'detail', 'anchor'],
         properties: {
           title: { type: 'string' },
           severity: { type: 'string', enum: ['High', 'Medium', 'Low'] },
           category: { type: 'string', enum: ['真の欠陥', '仕様未定'], description: 'Set only by the Judge in adversarial mode' },
           basis: { type: 'string', description: 'Primary evidence such as file path and line numbers, or the relevant part of the plan' },
           detail: { type: 'string' },
+          anchor: { type: 'string', enum: ['scenario', 'none'], description: 'Kind of evidence behind the finding (independent of severity and category): scenario = a plan step cannot satisfy a named scenario, or an acceptance criterion / branch condition has no corresponding scenario or its scenarios contradict each other; none = anything else. A plan cannot be executed, so there is no exec' },
+          scenarioId: { type: 'string', description: 'Set only when anchor is scenario: the related scenario ID (e.g. S2) or the acceptance-criterion number (e.g. AC3)' },
         },
       },
     },
@@ -112,7 +114,7 @@ const FIX_SCHEMA = {
   properties: {
     adopted: {
       type: 'array',
-      items: { type: 'object', required: ['title', 'action', 'severity'], properties: { title: { type: 'string' }, action: { type: 'string' }, severity: { type: 'string', enum: ['High', 'Medium', 'Low'], description: 'Copy the severity of the original finding being adopted (used for the convergence severity floor)' } } },
+      items: { type: 'object', required: ['title', 'action', 'severity', 'anchor'], properties: { title: { type: 'string' }, action: { type: 'string' }, severity: { type: 'string', enum: ['High', 'Medium', 'Low'], description: 'Copy the severity of the original finding being adopted (used for the convergence floor)' }, anchor: { type: 'string', enum: ['scenario', 'none'], description: 'Copy the anchor of the original finding being adopted; downgrade scenario to none when it does not actually hold against the current plan (used for the convergence floor)' }, scenarioId: { type: 'string', description: 'Copy the scenarioId of the original finding when it has one (anchor: scenario)' } } },
     },
     rejected: {
       type: 'array',
@@ -153,6 +155,22 @@ const BREAK_S_SCHEMA = {
     auditWritten: { type: 'boolean', description: 'Whether security-audit.md was written in the security-audit round (set only by lens S in the audit round)' },
     nowJst: NOW_JST_FIELD,
   },
+}
+
+// 延長採用の判定（純関数）。計画は実行できないため exec は無く、scenarioId の機械的照合もしない（成り立たない scenario は plan-editor が none へ下げる）
+// 実効 anchor: scenario だけを有効とし、それ以外は none
+const effectiveAnchor = (a) => (a.anchor === 'scenario' ? 'scenario' : 'none')
+// 延長採用: High（anchor を問わない）、または実効 anchor が scenario の Medium。延長採用が 0 件のラウンドをクリーンとする
+const isBlocking = (a) => a.severity === 'High' || (a.severity === 'Medium' && effectiveAnchor(a) !== 'none')
+// 採用の集計（records・終了ログ用）。adoptedMajor は旧規則（High/Medium の採用数）との比較用で、判定には使わない
+const tallyAdopted = (adopted) => {
+  const adoptedByAnchor = { scenario: 0, none: 0 }
+  for (const a of adopted) adoptedByAnchor[effectiveAnchor(a)]++
+  return {
+    adoptedMajor: adopted.filter((a) => a.severity !== 'Low').length,
+    adoptedBlocking: adopted.filter(isBlocking).length,
+    adoptedByAnchor,
+  }
 }
 
 const records = []
@@ -215,6 +233,10 @@ const reviewerGroupPrompt = (round, group, delta) => `You are a reviewer of the 
 ${prior()}${delta}
 ## Review aspects${group.solo ? ' (cover all 9 aspects)' : ` (focus on group ${group.id}; the other groups are covered by other reviewers — do not chase them)`}
 ${group.aspects}
+## Evidence anchor
+Set anchor on every finding. It is independent of severity and category: do not change a severity because of the anchor. A plan cannot be executed, so there is no exec.
+- scenario: use it only in these two cases. (a) A step of the plan cannot satisfy a specific scenario ID listed in the 振る舞いシナリオ section of ${plan}. (b) An acceptance criterion or branch condition has no corresponding scenario, or its scenarios contradict each other. Put the related scenario ID, or the acceptance-criterion number (e.g. AC3), in scenarioId. In both cases you must be able to name the unmet Then (or the missing / contradicting scenario) and the plan step involved.
+- none: everything else.
 ## Constraints
 - Limit findings to defects of the plan (style, formatting, and taste are out of scope).
 - Report only defects that would change what the implementer builds (behavior, design decisions, step ordering, scope). Details an implementer can settle with ordinary judgment — test function naming, renaming instructions, docstring / comment wording, completeness of file or line-number enumerations — go to dismissed as 低優先度, not items. Exception: treat such completeness as in scope when it is itself the Issue's deliverable (e.g. documentation-revision Issues whose acceptance criteria enumerate update targets).
@@ -261,12 +283,16 @@ Check each scenario against the real code and the plan body, and classify it int
 - Findings that would not change what the implementer builds (naming, wording, docstring content, enumeration completeness) are at most 低優先度 even if technically valid — unless that completeness is itself the Issue's deliverable.
 - Do not modify the plan or the code (adjudication only). Do not commit.
 - Put only 真の欠陥 and 仕様未定 into items (set category); leave 低優先度 / ノイズ in dismissed with count and title only.
+## Evidence anchor
+Set anchor on every item. It is independent of severity and category: do not change a severity because of the anchor. A plan cannot be executed, so there is no exec.
+- scenario: use it only in these two cases. (a) A step of the plan cannot satisfy a specific scenario ID listed in the 振る舞いシナリオ section of ${plan}. (b) An acceptance criterion or branch condition has no corresponding scenario, or its scenarios contradict each other. Put the related scenario ID, or the acceptance-criterion number (e.g. AC3), in scenarioId. In both cases you must be able to name the unmet Then (or the missing / contradicting scenario) and the plan step involved.
+- none: everything else.
 ${RESTRAINT_NOTE} ${TAIL_NOTE}`
 
 const editPrompt = (round, items) => `You are the author (reviewee) of the implementation plan for GitHub Issue #${args.issueNumber}. Judge the round-${round} review findings and apply them to the plan ${plan}:
 ${JSON.stringify(items, null, 2)}
 1. Read ${ctx} and ${plan} to restore the plan's context.
-2. Classify each finding as 採用 (adopt) or 不採用 (reject), copying each adopted finding's severity into the structured output:
+2. Classify each finding as 採用 (adopt) or 不採用 (reject), and record each adopted finding as one entry in the structured output, copying its severity, anchor, and scenarioId (when it has one). When several findings describe the same defect and you merge them into one entry, keep the strongest values on that entry (the highest severity; anchor scenario over none, with the scenarioId that belongs to it), and never adopt a weaker duplicate while rejecting the stronger one as a duplicate. Keep anchor scenario only when it actually holds against the current ${plan} and ${ctx} (a plan step really cannot satisfy the named scenario, or an acceptance criterion / branch condition really lacks a corresponding scenario or has contradicting ones); otherwise record anchor none:
    - Adopt: findings that correctly identify, with evidence, an error, gap, or risk in the plan.
    - Reject: invalid, would cause over-engineering, or out of the Issue scope (record the reason in one line). Even findings the Judge classified as 真の欠陥 may be rejected if addressing them would be overcorrection.
    - Low-severity findings: reject by default (the plan is guidance for an implementer with judgment, not a contract). Adopt one only when leaving it would actively mislead the implementer, and apply it as a minimal edit — do not add new sections or grow the plan's structure for it.
@@ -347,36 +373,39 @@ for (let i = 0; i < 3; i++) {
     findings = { items: okGroups.flatMap((r) => r.items || []), dismissed: okGroups.flatMap((r) => r.dismissed || []) }
   }
   if (findings === null) { status = 'agent-failed'; break }
-  // クリーン判定（重大度フロア）: 「指摘0件」「真の欠陥0件（仕様未定のみ）」「High/Medium の採用0件」を統一的に「クリーン」とし、連続 2 回（cleanStreak >= 2）で収束する。Low のみの採用はクリーンを保つ（軽微修正で収束をリセットしない）。1 回目クリーンでは即 break せず確認ラウンドへ進む
+  // クリーン判定（延長採用フロア）: 「指摘0件」「真の欠陥0件（仕様未定のみ）」「延長採用0件」を統一的に「クリーン」とし、連続 2 回（cleanStreak >= 2）で収束する。延長採用 = High の採用、または実効 anchor が scenario の Medium の採用。Low と実効 anchor が none の Medium は採用・反映してもクリーンを保つ（収束をリセットしない）。1 回目クリーンでは即 break せず確認ラウンドへ進む
   const specItems = findings.items.filter((it) => it.category === '仕様未定')
   specQuestions.push(...specItems)
   const trueDefects = findings.items.filter((it) => it.category !== '仕様未定')
   // ラウンド結果の可視化: 指摘の内訳と各タイトルを log で出す（件数上限つき）
   log(`${ts(lastJst)}ラウンド ${round} レビュー結果: ${args.mode === 'adversarial' ? `真の欠陥${trueDefects.length}件・仕様未定${specItems.length}件・除外${(findings.dismissed || []).length}件` : `指摘${findings.items.length}件・除外${(findings.dismissed || []).length}件`}`)
-  for (const it of findings.items.slice(0, 10)) log(`- [${it.severity || '-'}] ${it.title}${it.category === '仕様未定' ? '〔仕様未定〕' : ''}`)
+  for (const it of findings.items.slice(0, 10)) log(`- [${it.severity || '-'}・${it.anchor === 'scenario' ? `scenario:${it.scenarioId || '?'}` : (it.anchor || '-')}] ${it.title}${it.category === '仕様未定' ? '〔仕様未定〕' : ''}`)
   if (findings.items.length > 10) log(`- …他${findings.items.length - 10}件`)
   let clean = false
+  // 旧規則（High/Medium の採用 0 件）なら非クリーンだったラウンドか（延長採用の絞り込みの効果を測る指標）
+  let legacyNonClean = false
   if (findings.items.length === 0 || trueDefects.length === 0) {
-    records.push({ round, findings: findings.items.length, adopted: 0, rejected: [], dismissed: (findings.dismissed || []).length })
+    records.push({ round, findings: findings.items.length, adopted: 0, ...tallyAdopted([]), rejected: [], dismissed: (findings.dismissed || []).length })
     clean = true
   } else {
     const fix = await agent(editPrompt(round, trueDefects), { label: `plan-editor:r${round}`, phase: 'Edit', model: 'opus', effort: 'max', schema: FIX_SCHEMA })
     if (fix === null) { status = 'agent-failed'; break }
     lastJst = fix.nowJst || lastJst
-    const adoptedMajor = fix.adopted.filter((a) => a.severity !== 'Low').length
-    log(`[${fix.nowJst} JST] plan-editor r${round} 完了（採用${fix.adopted.length}件〔High/Medium ${adoptedMajor}・Low ${fix.adopted.length - adoptedMajor}〕・不採用${fix.rejected.length}件）`)
-    for (const a of fix.adopted.slice(0, 10)) log(`- 採用: ${a.title}`)
+    const tally = tallyAdopted(fix.adopted)
+    log(`[${fix.nowJst} JST] plan-editor r${round} 完了（採用${fix.adopted.length}件〔延長 ${tally.adoptedBlocking}・High/Medium ${tally.adoptedMajor}・Low ${fix.adopted.length - tally.adoptedMajor}｜scenario ${tally.adoptedByAnchor.scenario}・none ${tally.adoptedByAnchor.none}〕・不採用${fix.rejected.length}件）`)
+    for (const a of fix.adopted.slice(0, 10)) log(`- 採用: [${a.severity}・${effectiveAnchor(a)}] ${a.title}`)
     if (fix.adopted.length > 10) log(`- 採用: …他${fix.adopted.length - 10}件`)
     for (const rj of fix.rejected.slice(0, 5)) log(`- 不採用: ${rj.title}（${rj.reason}）`)
     if (fix.rejected.length > 5) log(`- 不採用: …他${fix.rejected.length - 5}件`)
-    records.push({ round, findings: findings.items.length, adopted: fix.adopted.length, adoptedMajor, rejected: fix.rejected, dismissed: (findings.dismissed || []).length, adoptedItems: fix.adopted })
-    // 重大度フロア: High/Medium の採用が 0 ならクリーン（Low のみの採用は計画へ反映済みのままクリーン扱い）
-    if (adoptedMajor === 0) clean = true
+    records.push({ round, findings: findings.items.length, adopted: fix.adopted.length, ...tally, rejected: fix.rejected, dismissed: (findings.dismissed || []).length, adoptedItems: fix.adopted })
+    // 延長採用フロア: 延長採用が 0 ならクリーン（Low・実効 anchor が none の Medium の採用は計画へ反映済みのままクリーン扱い）
+    if (tally.adoptedBlocking === 0) clean = true
+    legacyNonClean = clean && tally.adoptedMajor > 0
   }
   if (clean) {
     cleanStreak++
-    if (cleanStreak >= 2) { converged = true; log(`${ts(lastJst)}ラウンド ${round}: クリーン（連続 2 回）→ 収束`); break }
-    log(`${ts(lastJst)}ラウンド ${round}: クリーン（連続 ${cleanStreak} 回）。差分スコープを解除した確認ラウンドで再検証する`)
+    if (cleanStreak >= 2) { converged = true; log(`${ts(lastJst)}ラウンド ${round}: クリーン（連続 2 回${legacyNonClean ? '・旧規則なら非クリーン' : ''}）→ 収束`); break }
+    log(`${ts(lastJst)}ラウンド ${round}: クリーン（連続 ${cleanStreak} 回${legacyNonClean ? '・旧規則なら非クリーン' : ''}）。差分スコープを解除した確認ラウンドで再検証する`)
   } else {
     cleanStreak = 0
   }
@@ -402,7 +431,7 @@ return { converged, status, records, specQuestions: uniqueSpecQuestions, auditFa
 
 オーケストレーターは Workflow の返却を集約し、完了報告に含める:
 
-- レビューループ: 各ラウンドのモード・指摘数・採用数（High/Medium 内訳 = `adoptedMajor`）・不採用理由（`records`）
+- レビューループ: 各ラウンドのモード・指摘数・採用数（延長採用数 = `adoptedBlocking`・anchor 別の採用数 = `adoptedByAnchor`・High/Medium 内訳 = `adoptedMajor`）・不採用理由（`records`）
 - `specQuestions` でユーザーに確認した仕様と、その反映
 - `auditFailed: true` の場合はその旨
 - `breakerDegraded: true` の場合は一部の攻撃レンズ（S/C/O）が未探索である旨（失敗レンズ数はログ参照）
@@ -414,7 +443,8 @@ return { converged, status, records, specQuestions: uniqueSpecQuestions, auditFa
 本ファイルの計画レビューセット雛形（`sip-plan-review-set`）は、`smart-issue-resolve/references/agent-orchestration.md` の**雛形 B（`sir-claude-review-set`）の計画レビュー用移植**である。次の**構造**を同期する（片方を変えたら両方更新すること）:
 
 - セット制御: `startRound` / `priorSummary` / `cleanStreak` / `records`（`adoptedItems` を含む）/ `history()` / `prior()` の経緯引き継ぎ
-- **dry-twice 収束判定（重大度フロア。Issue #134）**: 「レビュー指摘 0 件」「`category: '仕様未定'` を除いた真の欠陥 0 件」「**High/Medium の採用 0 件**（`FIX_SCHEMA.adopted[].severity` の echo で判定。Low のみの採用は反映しつつクリーン扱い＝軽微修正で収束をリセットしない）」を統一的に「クリーン」とし、連続 2 回（`cleanStreak >= 2`）で収束する（3 ラウンド 1 セット）。1 回目クリーン後の確認ラウンドは差分スコープを解除（`delta = ''`）した fresh エージェントで再検証し、`cleanStreak` を `args`／返却で引き継いでセット境界を跨いで成立させる。`records[].adoptedMajor` に High/Medium 採用数を保持する
+- **dry-twice 収束判定（延長採用フロア。Issue #134 → #157）**: 「レビュー指摘 0 件」「`category: '仕様未定'` を除いた真の欠陥 0 件」「**延長採用 0 件**（延長採用 = High の採用〔anchor を問わない〕、または実効 anchor が `scenario` の Medium の採用。`FIX_SCHEMA.adopted[].severity` / `anchor` / `scenarioId` の echo で判定。Low と実効 anchor が `none` の Medium は反映しつつクリーン扱い＝収束をリセットしない。Issue #134 の「High/Medium 採用 0」から #157 で絞り込んだ）」を統一的に「クリーン」とし、連続 2 回（`cleanStreak >= 2`）で収束する（3 ラウンド 1 セット）。1 回目クリーン後の確認ラウンドは差分スコープを解除（`delta = ''`）した fresh エージェントで再検証し、`cleanStreak` を `args`／返却で引き継いでセット境界を跨いで成立させる。`records[].adoptedMajor` は旧規則との比較用に残す
+- **根拠の種類 `anchor` による延長採用の限定（構造。Issue #157）**: `FINDINGS_SCHEMA.items[]` に `anchor`（`scenario` / `none`）と `scenarioId`（受け入れ基準の番号〔例 `AC3`〕も可）、`FIX_SCHEMA.adopted[]` に `severity` と同形の `anchor` / `scenarioId` の echo を持たせ、純関数 `effectiveAnchor` / `isBlocking` / `tallyAdopted` で延長採用を数える（resolve 雛形 B と同形）。レビュワー / Judge は `## Evidence anchor` 節で `scenario` を付けてよい 2 条件（(a) 計画の手順が特定のシナリオ ID を満たせない / (b) 受け入れ基準または分岐条件に対応するシナリオが欠けている・矛盾している）を指示され、plan-editor は成り立たない `scenario` を `none` へ下げて記録する（ID 照合の代わり）。`records[]` に `adoptedBlocking` / `adoptedByAnchor`、ラウンド終了ログに anchor 別内訳。レビュー観点・攻撃観点・Judge の 4 分類の文面は変えない構造変更。anchor は severity・category と直交し、レビュー役のプロンプトにはループ延長との関係を書かない。重複指摘を 1 エントリに統合するときは強い値〔severity は高い方、anchor は scenario > none、scenarioId は残した anchor に対応する値〕を採用エントリに残す（editPrompt に 1 文。resolve 雛形 B の fixPrompt と同期する）
 - null ガード（各 `agent()` 返却の null 判定と `status: 'agent-failed'`）・`auditFailed` / `breakerDegraded` / `reviewerDegraded` フラグ・`specQuestions` の返却経路・セキュリティ自動発動の注入（`securityAudit` / `securityReason`）
 - 敵対モード Judge のバッチ並列化: Breaker 出力を ≤4 件/バッチに分割し `parallel` で並列裁定する（`judgeBatchPrompt` / `effort: 'high'`〔Issue #111 で max 化 → ≤4 件/バッチの有界作業量に max は過剰として Issue #113 で high へ戻した〕 / evidence 限定照合。全バッチ失敗のみ `agent-failed`、一部失敗は部分裁定で続行し `judgeDegraded` フラグで伝播）。Breaker のフィールド名だけ意図的に異なる（resolve = `counterexamples`、plan = `scenarios`）
 - **Breaker のレンズ分割並列化（包括ラウンド限定）**: 攻撃観点を S/C/O の 3 レンズに分割し `LENSES` 定義 + フラット `parallel` で同時起動する（union = 現行 Breaker の全観点で内容は不変。一部レンズ失敗は `breakerDegraded` で伝播。レンズごとに `breaker-round-<N>-<lens>.md` を書き並列上書き競合を避ける）。分割は包括ラウンド〔初回セット round 1〕限定で、差分スコープのラウンド 2+・確認ラウンド・継続セットは単発 Breaker（`LENS_ALL` = `LENSES` の aspects 結合で union 不変を構造的に保証）1 体で実施する（Issue #113）
@@ -434,4 +464,5 @@ return { converged, status, records, specQuestions: uniqueSpecQuestions, auditFa
 - **差分スコープの読み替え**: resolve は「採用修正が触れたファイル・領域とその波及」、plan は「plan-editor の採用計画修正が触れた計画節＋影響領域」に読み替える
 - **コード専用機構は持ち込まない**: resolve 側にあるコード検証用の仕組み（反例テストのファイル・そのテスト実行・probe 命名の不変条件・独立 QA / 最終 QA フェーズ・反例テストの後始末エージェント・FIX の「テスト通過」フラグ・BREAK の反例検証ステータス）は本ファイルには**一切含めない**。BREAK スキーマは反例検証ステータスの代わりに `unaddressed`（対処できていない計画の手順・前提）を持つ。収束後は最終 QA を回さず、オーケストレーターがそのまま計画を投稿する
 - **diff 正本ファイル化（`diff.md`）も持ち込まない**: resolve 雛形 B の「`{作業Dir}/diff.md`（`assets/gen-diff.sh` で生成）をレビュー役が Read する / 期待スタンプ（`diffRound`）による鮮度ガード / fix エージェントがラウンド境界で再生成する」機構はコード専用（Issue #115）。plan はレビュー対象が `plan.md` で既にファイル正本のため、レビュー役はそのまま `plan.md` を読む（重複する git 取得が存在しないので削減余地がない）
+- **`anchor` の resolve 専用部分（Issue #157）**: `exec`（計画は実行できないため enum にも無い）・`args.scenarioIds` による `scenarioId` の機械的照合（plan は plan-editor の判断に任せる）・レビュワーの読み取り実行手順（作業ツリー指紋の前後一致の条件・実行範囲と時間の上限・外部副作用の禁止・`worktreeChanged` / `worktreeDirty` を含む）・`scenarioTally` / 最終 QA は持ち込まない。Judge が Breaker の `verified: fail` を `exec` に引き継ぐ経路も無い（BREAK スキーマに検証ステータスが無い）
 - **claude / codex 系の非対称**: plan は claude 系のみ（codex 経路を持たない）。resolve 側の雛形 C（`sir-codex-breaker`）は Codex 利用制限中のためレンズ分割せず単発のまま残る。この非対称は resolve 側同期ノートで管理する
