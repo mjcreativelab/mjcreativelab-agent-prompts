@@ -31,6 +31,9 @@ smart-issue-resolve の実装・レビューを担う役割別エージェント
 ## 実装計画（あれば）
 <実装手順・影響範囲・リスク・分析時点 SHA・依拠した前提の要約。無ければ「なし」>
 
+## 振る舞いシナリオ（計画にあれば）
+<計画の「振る舞いシナリオ」節の表（ID / Given / When / Then / 種別）を逐語で転記する。各実装手順の「満たすシナリオ」とテスト方針のシナリオ ID 対応も要約に含める。計画に節が無い・計画が無い場合は「なし」、計画が「なし（振る舞いを変えない）」ならそのとおり書く>
+
 ## 追加指示（-p）
 <{プロンプト}。無ければ「なし」>
 
@@ -145,13 +148,26 @@ const FIX_SCHEMA = {
 
 const QA_SCHEMA = {
   type: 'object',
-  required: ['pass', 'executed', 'issues', 'nowJst'],
+  required: ['pass', 'executed', 'issues', 'scenarios', 'nowJst'],
   properties: {
     pass: { type: 'boolean' },
     executed: { type: 'string', description: 'Commands executed for tests / lint and a result summary' },
     issues: {
       type: 'array',
       items: { type: 'object', required: ['title', 'detail'], properties: { title: { type: 'string' }, detail: { type: 'string' } } },
+    },
+    scenarios: {
+      type: 'array',
+      description: 'Per-scenario verdicts for every scenario ID in the 振る舞いシナリオ section of context.md. Return [] when context.md has no such section or it says なし（振る舞いを変えない） — never omit this field',
+      items: {
+        type: 'object',
+        required: ['id', 'pass', 'test'],
+        properties: {
+          id: { type: 'string', description: 'Scenario ID, e.g. S1' },
+          pass: { type: 'boolean' },
+          test: { type: 'string', description: 'File path and test name that exercises the scenario, e.g. "tests/orders.test.ts > S1: ..."; the manual check performed when the check is manual verification, or "未実施（要ユーザー確認）: <what the user should check>" when it could not be observed; empty string if no test exists' },
+        },
+      },
     },
     nowJst: NOW_JST_FIELD,
   },
@@ -184,9 +200,10 @@ const qaPrompt = (extra) => `You are an independent QA agent. Do not trust the d
 2. Inspect the changes: git diff origin/${args.defaultBranch}...HEAD, plus uncommitted changes visible via git status / git diff.
 3. Following the test policy in context.md, run the relevant-scope tests and lint yourself (if the policy is manual verification, perform it as far as possible).
 4. Verify each acceptance criterion of the Issue, one by one, against the code and execution results.
-5. If any throwaway test whose filename contains .breaker-probe. remains in the change set, report it in issues.
+5. If context.md has a 振る舞いシナリオ section listing scenario IDs, judge each ID. For an ID whose check is manual verification (the whole test policy is manual verification because there is no test framework, or the test-policy mapping in the 振る舞いシナリオ section names 手動確認 for that ID), the test-existence and change-set conditions below do not apply to that ID: carry out the manual check procedure for that ID written in ${args.workDir}/impl-notes.md yourself (if it has none for that ID, derive the check from the scenario's Given/When/Then), decide pass from the observed result, and record { id, pass, test = the manual check you performed }. If you cannot observe the result with your own tools (e.g. an on-screen display that needs a browser or a device), do not guess: record pass=false with test = '未実施（要ユーザー確認）: ' followed by what the user should check, and do not add it to issues (fix rounds cannot change what you cannot observe; the overall pass becomes false so the orchestrator consults the user). Otherwise, for each remaining ID pick the test that sits in the location the test-policy mapping in the 振る舞いシナリオ section of context.md names for that ID (when the mapping names none, any location that follows the project's existing test layout), is part of the change set (git diff --name-only origin/${args.defaultBranch}...HEAD plus uncommitted and untracked files), and carries that exact ID as a whole token in its name or description (form 'S1:'; a docstring, @DisplayName or comment directly above the test counts; S1 must not match S10, and a test of another Issue that reuses the ID does not count). Confirm by reading it that the test actually checks the scenario's Given/When/Then, run it yourself, and record { id, pass, test } in scenarios (test = file path and test name). A scenario with no such test or a failing test is pass=false, and each failed scenario must also be added to issues as its own entry (title = the scenario ID, detail = the reason: no test / the failing output). If there is no such section, or it says なし（振る舞いを変えない）, return scenarios: []. Never omit scenarios.
+6. If any throwaway test whose filename contains .breaker-probe. remains in the change set, report it in issues.
 Constraints: do not modify code or files. Do not commit or push. ${extra}
-Verdict: set pass=true only when all tests pass and the acceptance criteria are met. Put the executed commands and a result summary into executed, and list problems in issues. ${RESTRAINT_NOTE} ${TAIL_NOTE}`
+Verdict: set pass=true only when all tests pass, the acceptance criteria are met, and every scenario passes. Put the executed commands and a result summary into executed, and list problems in issues. ${RESTRAINT_NOTE} ${TAIL_NOTE}`
 
 const logQaIssues = (qaResult) => {
   if (qaResult.pass) return
@@ -214,9 +231,10 @@ const impl = await agent(`You are the developer implementing GitHub Issue #${arg
 1. Read ${ctx}${args.needDesign ? `, then follow the design approach in ${args.workDir}/design.md. Where it lists 未確定事項 (open questions), pick the minimal reasonable interpretation and record your decision in impl-notes.md` : ''}.
 2. Fill the gaps the plan / design does not cover with your own codebase investigation (entry points, dependency graph, existing patterns, quality gates such as lint / type checks).
 3. Before implementing, run the relevant-scope tests once per the test policy in context.md and record the baseline (pre-existing failures).
-4. Implement per the Issue requirements, acceptance criteria, and extra instructions. Keep the scope limited to what the Issue (and the plan / design) covers.
-5. Re-run the same test scope and confirm no existing tests broke and the new requirements are met.
-6. Write to ${notes}: 変更ファイル / 要件対応（受け入れ基準ごと） / 自分で判断した事項 / テスト結果（ベースライン比較）.
+4. If context.md has a 振る舞いシナリオ section listing scenario IDs, turn each scenario into a test runnable with the project's test framework before implementing: put the scenario ID as a standalone token in the form 'S1:' in the test name or description (e.g. "S1: ..."; where identifiers cannot hold a colon, as with pytest / Go / JUnit function names, write it in a docstring, @DisplayName or a comment directly above the test), place each test in the location the test-policy mapping in the 振る舞いシナリオ section names for that ID (when it names none, follow the project's existing test layout), run the new tests, and confirm they fail (red) for the expected reason (a scenario whose behavior already exists may pass; note that in ${notes}). For an ID whose check is manual verification (the whole test policy is manual verification because there is no test framework, or the mapping names 手動確認 for that ID), write a manual check procedure for that ID in ${notes} instead of a test. Skip this step if there is no such section or it says なし（振る舞いを変えない）.
+5. Implement per the Issue requirements, acceptance criteria, and extra instructions. Keep the scope limited to what the Issue (and the plan / design) covers. The scenario tests must pass.
+6. Re-run the same test scope and confirm no existing tests broke and the new requirements are met.
+7. Write to ${notes}: 変更ファイル / 要件対応（受け入れ基準・シナリオ ID ごと） / 自分で判断した事項 / テスト結果（ベースライン比較）.
 Constraints: do not commit or push. Do not mix in changes unrelated to the Issue. ${RESTRAINT_NOTE} ${TAIL_NOTE}`,
   { label: 'dev:implement', phase: 'Implement', model: 'sonnet', effort: 'high', schema: IMPL_SCHEMA })
 if (impl === null) return { status: 'agent-failed', at: 'implement' }
@@ -230,7 +248,7 @@ log(`[${qa.nowJst} JST] QA 完了（pass=${qa.pass}${qa.pass ? '' : `・指摘${
 logQaIssues(qa)
 
 let qaFixRounds = 0
-while (!qa.pass && qaFixRounds < 2) {
+while (!qa.pass && qa.issues.length > 0 && qaFixRounds < 2) {
   qaFixRounds++
   log(`${ts(lastJst)}QA修正${qaFixRounds}回目 開始`)
   const fix = await agent(`You are the developer who implemented Issue #${args.issueNumber}. Independent QA returned these findings:
@@ -294,7 +312,7 @@ Constraints: do not commit or push. ${RESTRAINT_NOTE} ${TAIL_NOTE}`,
 return { status: 'ok', impl, qa, designed: design !== null, archFindings: arch.items.length, archFix }
 ```
 
-返却の扱い: `status: 'ok'` → レビューモードの確定へ。`'qa-failed'` → QA の `issues` を提示してユーザーに相談。`'agent-failed'` → 1 回だけ `resumeFromRunId` で再開を試み、それでも失敗なら degradation（SKILL.md 手順 6）。
+返却の扱い: `status: 'ok'` → レビューモードの確定へ。`'qa-failed'` → QA の `issues` と `scenarios` の不合格・`未実施（要ユーザー確認）` を提示してユーザーに相談。`'agent-failed'` → 1 回だけ `resumeFromRunId` で再開を試み、それでも失敗なら degradation（SKILL.md 手順 6）。
 
 ## 雛形 B: claude 系レビューセット（sir-claude-review-set）
 
@@ -385,13 +403,26 @@ const FIX_SCHEMA = {
 
 const QA_SCHEMA = {
   type: 'object',
-  required: ['pass', 'executed', 'issues', 'nowJst'],
+  required: ['pass', 'executed', 'issues', 'scenarios', 'nowJst'],
   properties: {
     pass: { type: 'boolean' },
-    executed: { type: 'string' },
+    executed: { type: 'string', description: 'Commands executed for tests / lint and a result summary' },
     issues: {
       type: 'array',
       items: { type: 'object', required: ['title', 'detail'], properties: { title: { type: 'string' }, detail: { type: 'string' } } },
+    },
+    scenarios: {
+      type: 'array',
+      description: 'Per-scenario verdicts for every scenario ID in the 振る舞いシナリオ section of context.md. Return [] when context.md has no such section or it says なし（振る舞いを変えない） — never omit this field',
+      items: {
+        type: 'object',
+        required: ['id', 'pass', 'test'],
+        properties: {
+          id: { type: 'string', description: 'Scenario ID, e.g. S1' },
+          pass: { type: 'boolean' },
+          test: { type: 'string', description: 'File path and test name that exercises the scenario, e.g. "tests/orders.test.ts > S1: ..."; the manual check performed when the check is manual verification, or "未実施（要ユーザー確認）: <what the user should check>" when it could not be observed; empty string if no test exists' },
+        },
+      },
     },
     nowJst: NOW_JST_FIELD,
   },
@@ -566,9 +597,10 @@ const qaPrompt = () => `You are an independent QA agent performing the final ver
 2. Inspect the changes: git diff origin/${args.defaultBranch}...HEAD, plus uncommitted changes via git status / git diff HEAD (use git diff HEAD, not bare git diff, so staged changes are not dropped. Do not use the developer-generated ${diffPath} — independent verification does not trust self-reports, so fetch the diff yourself).
 3. Following the test policy in context.md, run the relevant-scope tests and lint yourself.
 4. Verify each acceptance criterion of the Issue, one by one.
-5. If any file containing .breaker-probe. remains in the change set, report it in issues.
+5. If context.md has a 振る舞いシナリオ section listing scenario IDs, judge each ID. For an ID whose check is manual verification (the whole test policy is manual verification because there is no test framework, or the test-policy mapping in the 振る舞いシナリオ section names 手動確認 for that ID), the test-existence and change-set conditions below do not apply to that ID: carry out the manual check procedure for that ID written in ${args.workDir}/impl-notes.md yourself (if it has none for that ID, derive the check from the scenario's Given/When/Then), decide pass from the observed result, and record { id, pass, test = the manual check you performed }. If you cannot observe the result with your own tools (e.g. an on-screen display that needs a browser or a device), do not guess: record pass=false with test = '未実施（要ユーザー確認）: ' followed by what the user should check, and do not add it to issues (fix rounds cannot change what you cannot observe; the overall pass becomes false so the orchestrator consults the user). Otherwise, for each remaining ID pick the test that sits in the location the test-policy mapping in the 振る舞いシナリオ section of context.md names for that ID (when the mapping names none, any location that follows the project's existing test layout), is part of the change set (git diff --name-only origin/${args.defaultBranch}...HEAD plus uncommitted and untracked files), and carries that exact ID as a whole token in its name or description (form 'S1:'; a docstring, @DisplayName or comment directly above the test counts; S1 must not match S10, and a test of another Issue that reuses the ID does not count). Confirm by reading it that the test actually checks the scenario's Given/When/Then, run it yourself, and record { id, pass, test } in scenarios (test = file path and test name). A scenario with no such test or a failing test is pass=false, and each failed scenario must also be added to issues as its own entry (title = the scenario ID, detail = the reason: no test / the failing output). If there is no such section, or it says なし（振る舞いを変えない）, return scenarios: []. Never omit scenarios.
+6. If any file containing .breaker-probe. remains in the change set, report it in issues.
 Constraints: do not modify code or files. Do not commit.
-Verdict: set pass=true only when all tests pass and the acceptance criteria are met. ${RESTRAINT_NOTE} ${TAIL_NOTE}`
+Verdict: set pass=true only when all tests pass, the acceptance criteria are met, and every scenario passes. ${RESTRAINT_NOTE} ${TAIL_NOTE}`
 
 // セキュリティ監査はレンズ S の Breaker に統合済み（securityAudit 初回セット round 1 で STRIDE 監査 → security-audit.md 書き出し → セキュリティ break を 1 エージェントで実施）。独立の前段監査スロットは持たない。auditFailed はレンズ S が監査を書き出せなかった場合に立てる
 let auditFailed = false
@@ -705,7 +737,7 @@ return { converged, status, records, finalQa, specQuestions: uniqueSpecQuestions
 
 返却の扱い:
 
-- `converged: true` → まず `specQuestions` が空であることを確認する（非空なら下記の `specQuestions` 処理を先に行い、仕様確定で修正が生じたら未収束として次セットへ回す。この経路ではコミットしない）。空なら `finalQa.pass` を確認して「収束後のコミット・PR 作成」へ（`pass: false` なら自動コミットを中止し issues を提示して相談）。加えて `judgeDegraded: true` のときは未裁定の反例が残るため、収束していても自動コミット前にユーザーへ確認する（下記 `judgeDegraded`）
+- `converged: true` → まず `specQuestions` が空であることを確認する（非空なら下記の `specQuestions` 処理を先に行い、仕様確定で修正が生じたら未収束として次セットへ回す。この経路ではコミットしない）。空なら `finalQa.pass` を確認して「収束後のコミット・PR 作成」へ（`pass: false` なら自動コミットを中止し、issues と `scenarios` の不合格・`未実施（要ユーザー確認）` を提示して相談）。加えて `judgeDegraded: true` のときは未裁定の反例が残るため、収束していても自動コミット前にユーザーへ確認する（下記 `judgeDegraded`）
 - `converged: false` かつ `status: 'ok'`（3 ラウンド消化）→ 上限チェック: `records` の残指摘を要約提示して AskUserQuestion（続行 / 打ち切り / 中止）。続行なら `startRound` を +3、`priorSummary` に経緯要約 + **前セット最終ラウンドの採用修正内容（`records` 末尾の `adoptedItems` の title/action）** を入れ、**返却の `cleanStreak` も次セットの `args` に引き継いで**同じ scriptPath で再起動する（`startedAt` は再実測して渡す。差分スコープをセット跨ぎで連続させる。`cleanStreak: 1` を引き継ぐと次セット round 1 が差分スコープ解除の確認ラウンドになり dry-twice 収束がセット境界を跨いで機能する）
 - `specQuestions` が空でない → 裁定「仕様未定」の項目。オーケストレーターが AskUserQuestion でユーザーに仕様を確認し、確定内容を `{作業Dir}/context.md`（追加指示）へ追記する。修正が必要になった場合は未収束として扱い、次セット（または開発者修正 1 回 + 再収束確認）へ進む
 - `auditFailed: true` → レンズ S の Breaker がセキュリティ監査（`security-audit.md` の書き出し）を完了できず、内蔵のセキュリティ観点のみで break された（監査の欠落）。完了報告に明記する
@@ -942,13 +974,26 @@ const ts = (t) => (t ? `[${t} JST] ` : '')
 
 const QA_SCHEMA = {
   type: 'object',
-  required: ['pass', 'executed', 'issues', 'nowJst'],
+  required: ['pass', 'executed', 'issues', 'scenarios', 'nowJst'],
   properties: {
     pass: { type: 'boolean' },
-    executed: { type: 'string' },
+    executed: { type: 'string', description: 'Commands executed for tests / lint and a result summary' },
     issues: {
       type: 'array',
       items: { type: 'object', required: ['title', 'detail'], properties: { title: { type: 'string' }, detail: { type: 'string' } } },
+    },
+    scenarios: {
+      type: 'array',
+      description: 'Per-scenario verdicts for every scenario ID in the 振る舞いシナリオ section of context.md. Return [] when context.md has no such section or it says なし（振る舞いを変えない） — never omit this field',
+      items: {
+        type: 'object',
+        required: ['id', 'pass', 'test'],
+        properties: {
+          id: { type: 'string', description: 'Scenario ID, e.g. S1' },
+          pass: { type: 'boolean' },
+          test: { type: 'string', description: 'File path and test name that exercises the scenario, e.g. "tests/orders.test.ts > S1: ..."; the manual check performed when the check is manual verification, or "未実施（要ユーザー確認）: <what the user should check>" when it could not be observed; empty string if no test exists' },
+        },
+      },
     },
     nowJst: NOW_JST_FIELD,
   },
@@ -963,9 +1008,10 @@ const qa = await agent(`You are an independent QA agent performing the final ver
 2. Inspect the changes: git diff origin/${args.defaultBranch}...HEAD, plus uncommitted changes visible via git status / git diff.
 3. Following the test policy in context.md, run the relevant-scope tests and lint yourself.
 4. Verify each acceptance criterion of Issue #${args.issueNumber}, one by one, against the code and execution results.
-5. If any file containing .breaker-probe. remains in the change set, report it in issues.
+5. If context.md has a 振る舞いシナリオ section listing scenario IDs, judge each ID. For an ID whose check is manual verification (the whole test policy is manual verification because there is no test framework, or the test-policy mapping in the 振る舞いシナリオ section names 手動確認 for that ID), the test-existence and change-set conditions below do not apply to that ID: carry out the manual check procedure for that ID written in ${args.workDir}/impl-notes.md yourself (if it has none for that ID, derive the check from the scenario's Given/When/Then), decide pass from the observed result, and record { id, pass, test = the manual check you performed }. If you cannot observe the result with your own tools (e.g. an on-screen display that needs a browser or a device), do not guess: record pass=false with test = '未実施（要ユーザー確認）: ' followed by what the user should check, and do not add it to issues (fix rounds cannot change what you cannot observe; the overall pass becomes false so the orchestrator consults the user). Otherwise, for each remaining ID pick the test that sits in the location the test-policy mapping in the 振る舞いシナリオ section of context.md names for that ID (when the mapping names none, any location that follows the project's existing test layout), is part of the change set (git diff --name-only origin/${args.defaultBranch}...HEAD plus uncommitted and untracked files), and carries that exact ID as a whole token in its name or description (form 'S1:'; a docstring, @DisplayName or comment directly above the test counts; S1 must not match S10, and a test of another Issue that reuses the ID does not count). Confirm by reading it that the test actually checks the scenario's Given/When/Then, run it yourself, and record { id, pass, test } in scenarios (test = file path and test name). A scenario with no such test or a failing test is pass=false, and each failed scenario must also be added to issues as its own entry (title = the scenario ID, detail = the reason: no test / the failing output). If there is no such section, or it says なし（振る舞いを変えない）, return scenarios: []. Never omit scenarios.
+6. If any file containing .breaker-probe. remains in the change set, report it in issues.
 Constraints: do not modify code or files. Do not commit or push.
-Verdict: set pass=true only when all tests pass and the acceptance criteria are met. ${RESTRAINT_NOTE} ${TAIL_NOTE}`,
+Verdict: set pass=true only when all tests pass, the acceptance criteria are met, and every scenario passes. ${RESTRAINT_NOTE} ${TAIL_NOTE}`,
   { label: 'qa:final', phase: 'FinalQA', model: 'opus', effort: 'high', schema: QA_SCHEMA })
 if (qa === null) return { status: 'agent-failed' }
 log(`[${qa.nowJst} JST] FinalQA 完了（pass=${qa.pass}${qa.pass ? '' : `・指摘${qa.issues.length}件`}）`)
@@ -978,6 +1024,6 @@ return { status: 'ok', qa }
 
 オーケストレーターは各 Workflow の返却を集約し、完了報告に含める:
 
-- 実装フェーズ: 変更ファイル・要件対応（`impl`）、QA 結果（`qa.executed`）、設計整合レビューの指摘数と採用 / 不採用（`archFindings` / `archFix`）
-- レビューループ: 各ラウンドのモード・指摘数・採用数・不採用理由（`records`）、最終 QA 結果（`finalQa`）
+- 実装フェーズ: 変更ファイル・要件対応（`impl`）、QA 結果（`qa.executed`・シナリオごとの合否 `qa.scenarios`）、設計整合レビューの指摘数と採用 / 不採用（`archFindings` / `archFix`）
+- レビューループ: 各ラウンドのモード・指摘数・採用数・不採用理由（`records`）、最終 QA 結果（雛形 B は `finalQa`・シナリオごとの合否 `finalQa.scenarios`、雛形 E は `qa`・`qa.scenarios`）
 - `{作業Dir}/impl-notes.md` の「自分で判断した事項」はユーザーが把握すべき決定事項として完了報告で言及する
