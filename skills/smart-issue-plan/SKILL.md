@@ -50,7 +50,7 @@ GitHub Issue を分析し、コードベースを探索して実装計画を作�
 
 ## ツール選択
 
-GitHub API 操作には **GitHub MCP ツール**を優先する。コードベース探索には Glob, Grep, Read を使用する。claude 系レビューループのエージェント起動には Workflow ツールを使用する（Agent ツールは effort を指定できないため使わない）。
+GitHub API 操作には **GitHub MCP ツール**を優先する。コードベース探索には Glob, Grep, Read を使用する。claude 系レビューループのエージェント起動には Workflow ツールを使用する（順序・並列・収束判定・model・effort をスクリプトで固定するため、Agent ツールは使わない）。
 
 ## 手順
 

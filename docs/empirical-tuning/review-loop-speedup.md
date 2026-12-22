@@ -427,3 +427,12 @@ resolve / sip の opus 役の effort をすべて `medium` にした。`medium` 
 - 劣化が見えた役だけ、その `agent()` の `effort` を 1 段上げて測り直し、結果をこの台帳に書く。役ごとに独立したレバーで、`reviewModel` とも独立
 - `TEST_NOTE` / `UNATTENDED_NOTE` は、該当プロンプトから参照を外せば元の挙動に戻る（定義数と適用数の数え方は CLAUDE.md「スキル改修時の注意」）
 - プロンプト文言と `effort` を変えたため、この変更より前に始めた run への `resumeFromRunId` は、最初の `agent()` からキャッシュが一致せず再実行になる（新しい run では普通に有効）
+
+### 追記（2026-12-22）: 記述の食い違いの修正と、プロンプトの小さな変更
+
+この台帳の過去の節は当時の記録なので書き換えていない。次の 2 点は現在の状態と違う。
+
+- Haiku の effort: 上の節の「CLI は Haiku を effort 非対応として扱う」は当時の記述。probe-cleanup に `effort` を指定しないのは、機械的な作業だから
+- `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`: 「作者のマシンは全役割が Haiku で動く」は当時の設定。現在の作者の設定は FORCE を外している
+
+同じ日の変更で、次のプロンプトも変えた（実モデルでの挙動は未検証）。resolve の雛形 A・C・E と probe-cleanup の diff 取得を `git diff HEAD` にした。雛形 B・E の QA に、実行したコマンドを `executed` に入れる指示を足した。雛形 C の Breaker に軽微指摘フィルタを足した。resolve / sip の全役の禁止事項を「コミットも push もしない」に揃えた。Codex への依頼テンプレートは、受け入れ基準を逐語で渡し、確定済みの追加指示の欄を持つようにした。

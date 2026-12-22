@@ -81,4 +81,4 @@ return { review: result.review }
 
 ## 同期ノート
 
-本雛形のレビュー観点は SKILL.md「観点」節（6 観点）と一致させる。敵対レビューの Breaker / Judge プロンプトや smart-issue-resolve 雛形 B の reviewerPrompt との共有関係は CLAUDE.md「スキル改修時の注意」を参照する。プロンプトは英語・出力（5 区分 markdown・`log()`）は日本語という言語規約（Issue #122）も同期対象 4 スキルで共通。Opus 役のプロンプト末尾（`TAIL_NOTE` 直前）に付す共通の英語抑制ノート `RESTRAINT_NOTE`（サブエージェント起動禁止・手順外の追加検証禁止・スコープ維持・出力簡潔化。Opus 5 プロンプトガイド準拠）も同期対象 4 スキルで共通。
+本雛形のレビュー観点は SKILL.md「観点」節（6 観点）と一致させる。敵対レビューの Breaker / Judge プロンプトや smart-issue-resolve 雛形 B の reviewerPrompt との共有関係は CLAUDE.md「スキル改修時の注意」を参照する。プロンプトは英語・出力（5 区分 markdown・`log()`）は日本語という言語規約（Issue #122）も同期対象 4 スキルで共通。各 `agent()` のプロンプト末尾（`TAIL_NOTE` 直前）に付す共通の英語抑制ノート `RESTRAINT_NOTE`（サブエージェント起動禁止・手順外の追加検証禁止・スコープ維持・出力簡潔化。Opus 5 プロンプトガイド準拠）も同期対象 4 スキルで共通。
