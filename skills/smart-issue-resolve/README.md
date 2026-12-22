@@ -48,7 +48,7 @@ GitHub Issue ID を受け取り、Issue を読み込んでブランチを作成�
 
 opus の役の effort は、どれも Opus 5.6 の既定値 `medium` を測定の開始値にしている（effort のレベルは同じ名前でもモデルごとに思考量が違うため、前の世代で決めた値を引き継いでいない。実測はこれから）。
 
-model はエイリアス指定（環境で利用可能な最新の同系統モデルに解決）。effort を指定できるのは Workflow ツールの `agent()` のみのため、エージェント起動はすべて Workflow ツールで行う。
+model はエイリアス指定（環境で利用可能な最新の同系統モデルに解決）。順序・並列・収束判定・model・effort をスクリプトで固定するため、エージェント起動はすべて Workflow ツールで行う。
 
 ## フロー
 
@@ -62,7 +62,7 @@ model はエイリアス指定（環境で利用可能な最新の同系統モ�
 
 ## レビューループ（codex 系 / claude 系）
 
-いずれのフラグでも、採用すべき指摘がなくなるまで「レビュー取得 → 妥当性判定（過剰対応チェック） → 修正 → テスト再実行」をループする（3 ラウンドごとに続行/打ち切り/中止をユーザーに確認）。**返ってきた指摘を採用するか（過剰対応でないか）の判定は、どのモードでもレビュイーの開発者エージェントが行う**。
+いずれのフラグでも、収束するまで「レビュー取得 → 妥当性判定（過剰対応チェック） → 修正 → テスト再実行」をループする（3 ラウンドごとに続行/打ち切り/中止をユーザーに確認）。収束の条件は、claude 系が「延長採用（High、または実行での再現・振る舞いシナリオ違反が根拠の Medium）の無いラウンドが 2 回連続」、codex 系が「採用する指摘が 0 件」。**返ってきた指摘を採用するか（過剰対応でないか）の判定は、どのモードでもレビュイーの開発者エージェントが行う**。
 
 - **codex 標準（`-cdxrl`）**: Codex（Claude Code ホストは `codex:rescue` 経由、Codex CLI ホスト＝本 skill 自体を Codex CLI が実行している場合は `codex exec` の独立セッション）が単独で diff をレビューする
 - **codex 敵対（`-cdxarl`）**: Breaker（独立 Opus エージェント。実装文脈から隔離）× Codex=Judge（真の欠陥かノイズかを裁定）の二者構造。Workflow が使えない環境ではメインセッションが Breaker を代行する（従来動作）
@@ -105,7 +105,7 @@ Issue・コメント・実装計画・Jira チケットの本文は、第三者�
 - **Atlassian MCP（任意）** — Jira 起点で、チケットのコメントから計画 Issue を引く処理と、要件更新の検知に使用（`getJiraIssue` 相当）。使えない場合は計画 Issue をタイトル検索で探し、検知は「未実施」と明示して続行する。Jira へのコメント・ステータス遷移は行わない
 - **GitHub MCP サーバー** — Issue の読み取りに必須（[GitHub MCP plugin](https://github.com/anthropics/claude-code-plugins/tree/main/github)）
 - **EnterWorktree ツール（Claude Code 本体機能）** — `--worktree`/`-wt` 使用時に必須。worktree の作成もこのツールに任せる（手動 `git worktree add` は upstream tracking の設定で共有 `.git/config` へ書き込み、sandbox を有効にしたプロジェクトで失敗するという報告があるため使わない。ただし worktree 作成時の checkout が `Operation not permitted` で拒否される症状はこの経路変更では解消しない）。利用できない環境（他エージェント）・`EnterWorktree` が失敗した場合は通常のブランチ作成にフォールグレードする。既に linked worktree 内にいるセッションではフォールグレードせず、メイン作業ツリーへ戻ってからの再実行を促して停止する（他 Issue の作業ツリーを変更しないため）
-- **Workflow ツール（Claude Code 本体機能）** — 役割別エージェントのオーケストレーションと claude 系レビューループに必須。model / effort の明示指定（設計役 = opus/medium、開発者 = sonnet/high、レビュワー・Breaker・Judge・独立 QA = opus/medium、後始末役 = haiku 等）は Workflow の `agent()` でのみ可能。model はエイリアス指定のため、開発者の `sonnet` を Sonnet 5.5 に解決させるには **Claude Code v2.1.284 以上**が必要（それ未満では Sonnet 5 で動く）。利用できない環境ではメインセッションの単一セッション実装に degrade する（claude 系レビューループは利用不可）
+- **Workflow ツール（Claude Code 本体機能）** — 役割別エージェントのオーケストレーションと claude 系レビューループに必須。model / effort の明示指定（設計役 = opus/medium、開発者 = sonnet/high、レビュワー・Breaker・Judge・独立 QA = opus/medium、後始末役 = haiku 等）は Workflow の `agent()` でスクリプトに固定する。model はエイリアス指定のため、どの版で動くかは Claude Code の版と環境で変わる。利用できない環境ではメインセッションの単一セッション実装に degrade する（claude 系レビューループは利用不可）
 - **Codex プラグイン（`codex:rescue` スキル）または Codex CLI（`codex exec`）** — `--codex-review-loop` / `--codex-advs-review-loop` 使用時に必須（Claude Code ホストは `codex:rescue` スキル、本 skill 自体を Codex CLI が実行している場合は `codex exec` が使えること。後者はホストのコマンドサンドボックス内では起動できないため、サンドボックス外での昇格実行の承認が必要）。セキュリティ自動発動時は第一候補（不在なら claude 系で代替）
 - **git + GitHub MCP（または gh）** — レビューループ収束後の自動コミット・PR 作成に使用（コミット・push は git、PR 作成は GitHub MCP を優先。`smart-commit` / `smart-pr` は `disable-model-invocation` のため自動呼び出し不可。手動起動は従来どおり可能）
 - **AskUserQuestion** — Issue 番号未指定時の確認、およびレビューループ 3 ラウンドごとの続行/打ち切り/中止の確認に使用（Claude Code 拡張。他エージェントではテキスト確認にフォールバック）

@@ -59,7 +59,7 @@ smart-issue-plan の **claude 系計画レビューループ**を担う役割別
 1 セット = 最大 3 ラウンド。「レビュー（標準: レビュワー / 敵対: Breaker→Judge）→ plan-editor の採用判定・計画修正」を収束（延長採用 0 のクリーンが連続 2 回。延長採用 = High の採用、または根拠 `anchor` が計画のシナリオ違反〔`scenario`〕の Medium の採用）まで回して返る。収束時は最終 QA を回さず、オーケストレーターがそのまま `plan.md` を投稿する（計画にはテスト対象コードが無いため）。3 ラウンドごとの続行確認はオーケストレーターがセット間に行う。
 
 `args`: `{ workDir, issueNumber, mode, startRound, priorSummary, cleanStreak, securityAudit, securityReason, startedAt }`
-（`mode`: `'standard' | 'adversarial'`。`startRound`: 通算ラウンドの開始値（1, 4, 7, …）。`priorSummary`: 前セットまでの経緯要約（初回は空文字）。`cleanStreak`: 連続クリーンラウンド数の引き継ぎ値（初回は 0 / 省略可。前セットが `cleanStreak: 1` で 3 ラウンド上限に達した場合、続行セットへ渡すと round 1 が差分スコープ解除の確認ラウンドになり dry-twice 収束がセット境界を跨いで機能する）。`securityAudit`: セキュリティ自動発動時の初回セットのみ true。`securityReason`: 自動発動の理由〔検出したシグナル〕。監査役プロンプトに埋め込まれるため `securityAudit: true` のときは必ず渡す。`startedAt`: 起動直前にオーケストレーターが `TZ=Asia/Tokyo date '+%Y-%m-%d %H:%M:%S'` で実測した開始日時〔開始ログ表示専用・省略可。継続セットの再起動でも再実測して渡す。`agent()` プロンプトへは埋め込まれないため resume のキャッシュ一致に影響しない〕）
+（`mode`: `'standard' | 'adversarial'`。`startRound`: 通算ラウンドの開始値（1, 4, 7, …）。`priorSummary`: 前セットまでの経緯要約（初回は空文字。継続セットでは前セット最終ラウンドの採用修正内容〔title/action〕も含める）。`cleanStreak`: 連続クリーンラウンド数の引き継ぎ値（初回は 0 / 省略可。前セットが `cleanStreak: 1` で 3 ラウンド上限に達した場合、続行セットへ渡すと round 1 が差分スコープ解除の確認ラウンドになり dry-twice 収束がセット境界を跨いで機能する）。`securityAudit`: セキュリティ自動発動時の初回セットのみ true。`securityReason`: 自動発動の理由〔検出したシグナル〕。セキュリティ観点の Breaker（レンズ S）のプロンプトに埋め込まれるため `securityAudit: true` のときは必ず渡す。`startedAt`: 起動直前にオーケストレーターが `TZ=Asia/Tokyo date '+%Y-%m-%d %H:%M:%S'` で実測した開始日時〔開始ログ表示専用・省略可。継続セットの再起動でも再実測して渡す。`agent()` プロンプトへは埋め込まれないため resume のキャッシュ一致に影響しない〕）
 
 ```js
 export const meta = {
@@ -199,7 +199,7 @@ const LENSES = [
 - Project-specific standards (if provided in context.md, include their violations as attack scenarios)` },
 ]
 
-// 単発 Breaker（差分スコープのラウンド 2+ / dry-twice 確認ラウンド用）。aspects は LENSES の結合で生成し、観点 union の不変を構造的に保証する（Issue #113: 分割並列は包括ラウンド限定）
+// 単発 Breaker（差分スコープのラウンド 2+ / dry-twice 確認ラウンド用）。aspects は LENSES の結合で生成し、観点 union の不変を構造的に保証する（分割並列は包括ラウンド限定）
 const LENS_ALL = { id: 'ALL', token: 'all', label: 'All aspects', solo: true, aspects: LENSES.map((l) => l.aspects).join('\n') }
 
 // 差分スコープ化: ラウンド 1（初回セット）は計画全体の包括レビュー、以降は直前ラウンドで plan-editor が反映した計画修正が触れた計画節＋影響領域を重点対象にする（重点付けであり抑制ではない。レビュー対象は計画全体を維持）
@@ -229,7 +229,7 @@ const REVIEWER_GROUPS = [
 - Conformance to project-specific standards (only if provided in context.md)` },
 ]
 
-// 単発レビュワー（差分スコープのラウンド 2+ / dry-twice 確認ラウンド用）。aspects は REVIEWER_GROUPS の結合で生成し、観点 union の不変を構造的に保証する（Issue #113: 分割並列は包括ラウンド限定）
+// 単発レビュワー（差分スコープのラウンド 2+ / dry-twice 確認ラウンド用）。aspects は REVIEWER_GROUPS の結合で生成し、観点 union の不変を構造的に保証する（分割並列は包括ラウンド限定）
 const REVIEWER_ALL = { id: 'all', label: 'All aspects', solo: true, aspects: REVIEWER_GROUPS.map((g) => g.aspects).join('\n') }
 
 const reviewerGroupPrompt = (round, group, delta) => `You are a reviewer of the implementation plan for GitHub Issue #${args.issueNumber}${group.solo ? '' : ` (aspect group ${group.id}: ${group.label})`}. From an independent position uninvolved in creating the plan, check it against the real code in the repository and report only defects of the plan, ${group.solo ? 'covering all aspects' : 'focusing on the aspects of your group'}.
@@ -247,7 +247,7 @@ Set anchor on every finding. It is independent of severity and category: do not 
 - Limit findings to defects of the plan (style, formatting, and taste are out of scope).
 - Report only defects that would change what the implementer builds (behavior, design decisions, step ordering, scope). Details an implementer can settle with ordinary judgment — test function naming, renaming instructions, docstring / comment wording, completeness of file or line-number enumerations — go to dismissed as 低優先度, not items. Exception: treat such completeness as in scope when it is itself the Issue's deliverable (e.g. documentation-revision Issues whose acceptance criteria enumerate update targets).
 - Attach evidence (primary sources such as file path and line numbers, or the relevant part of the plan) and severity to each finding.
-- Do not modify the plan or the code (review only). Do not commit.
+- Do not modify the plan or the code (review only). Do not commit or push.
 - If there are no findings, return an empty items array.
 ${RESTRAINT_NOTE} ${UNATTENDED_NOTE} ${TAIL_NOTE}`
 
@@ -262,7 +262,7 @@ ${lens.aspects}
 ## Output
 - Write the attack-scenario list (scenario, the plan step / assumption that fails to address it, evidence) to ${args.workDir}/breaker-round-${round}-${lens.token}.md (one file per lens, to avoid concurrent overwrite between parallel lenses).
 - Return the same content in the structured output scenarios. Always attach unaddressed (which step / assumption of the plan fails to address it) to each scenario${isAuditRound ? ', and whether you wrote security-audit.md in auditWritten' : ''}.
-Constraints: attack only weaknesses that would change what the implementer builds (behavior, design decisions, step ordering, scope) — do not raise wording precision, naming, or enumeration-completeness nitpicks as scenarios (unless such completeness is itself the Issue's deliverable). Do not modify the plan or the code (writing security-audit.md is allowed). Do not commit. ${RESTRAINT_NOTE} ${UNATTENDED_NOTE} ${TAIL_NOTE}`
+Constraints: attack only weaknesses that would change what the implementer builds (behavior, design decisions, step ordering, scope) — do not raise wording precision, naming, or enumeration-completeness nitpicks as scenarios (unless such completeness is itself the Issue's deliverable). Do not modify the plan or the code (writing security-audit.md is allowed). Do not commit or push. ${RESTRAINT_NOTE} ${UNATTENDED_NOTE} ${TAIL_NOTE}`
 
 const judgeBatchPrompt = (round, batch, batchNum, batchTotal) => `You are the Judge (adjudicator). Another agent (the Breaker) generated attack scenarios against the design; adjudicate them by checking them against the real code in the repository and the plan body. Do not defer to the Breaker — judge independently. You were involved in neither the plan's creation nor the scenario generation. This is batch ${batchNum}/${batchTotal} of the round-${round} attack scenarios.
 ## Input
@@ -287,7 +287,7 @@ Check each scenario against the real code and the plan body, and classify it int
 - Classify as 真の欠陥 only scenarios that can answer all 4 of: (1) what happens at implementation time, (2) why that plan step / assumption is vulnerable, (3) the expected impact, (4) how to fix the plan to reduce the risk. Concerns that cannot answer them go to 低優先度 or ノイズ.
 - Prefer a few strong, defensible findings over many weak ones.
 - Findings that would not change what the implementer builds (naming, wording, docstring content, enumeration completeness) are at most 低優先度 even if technically valid — unless that completeness is itself the Issue's deliverable.
-- Do not modify the plan or the code (adjudication only). Do not commit.
+- Do not modify the plan or the code (adjudication only). Do not commit or push.
 - Put only 真の欠陥 and 仕様未定 into items (set category); leave 低優先度 / ノイズ in dismissed with count and title only.
 ## Evidence anchor
 Set anchor on every item. It is independent of severity and category: do not change a severity because of the anchor. A plan cannot be executed, so there is no exec.
@@ -322,10 +322,10 @@ log(`${ts(lastJst)}計画レビューセット開始（mode=${args.mode}・round
 
 for (let i = 0; i < 3; i++) {
   const round = args.startRound + i
-  // dry-twice: 前ラウンドがクリーン（指摘0/採用0）だった直後は確認ラウンド。差分スコープを解除しフルスコープで見直す（揺らぎ由来の見逃しを拾う）
+  // dry-twice: 前ラウンドがクリーン（延長採用 0）だった直後は確認ラウンド。差分スコープを解除しフルスコープで見直す（揺らぎ由来の見逃しを拾う）
   const isConfirmRound = cleanStreak === 1
   const delta = isConfirmRound ? '' : fixDelta(i)
-  // 分割並列は包括ラウンド（初回セット round 1）限定。差分スコープのラウンド 2+・確認ラウンド・継続セットは単発 1 体（全観点横断）で実施する（Issue #113: トークン・ストール露出の抑制）
+  // 分割並列は包括ラウンド（初回セット round 1）限定。差分スコープのラウンド 2+・確認ラウンド・継続セットは単発 1 体（全観点横断）で実施する（トークン・ストール露出の抑制）
   const comprehensive = args.startRound === 1 && i === 0 && !isConfirmRound
   // レビュー役（レビュワー / Breaker / Judge）のモデル。監視・レビューは Opus が担うため、包括ラウンドと以降のラウンドで区別せず全ラウンド opus
   const reviewModel = 'opus'
@@ -418,7 +418,7 @@ for (let i = 0; i < 3; i++) {
   }
 }
 
-// 仕様未定は確認ラウンド（未変更コードの再レビュー）等で同一項目が再収集されうるため、返却前に title で重複排除する（確認ラウンドで新規に見つかった仕様確認は保持し、完全な重複のみ除く）
+// 仕様未定は確認ラウンド（変更していない計画の再レビュー）等で同一項目が再収集されうるため、返却前に title で重複排除する（確認ラウンドで新規に見つかった仕様確認は保持し、完全な重複のみ除く）
 const uniqueSpecQuestions = specQuestions.filter((q, i) => specQuestions.findIndex((o) => o.title === q.title) === i)
 return { converged, status, records, specQuestions: uniqueSpecQuestions, auditFailed, judgeDegraded, breakerDegraded, reviewerDegraded, cleanStreak }
 ```
@@ -426,7 +426,7 @@ return { converged, status, records, specQuestions: uniqueSpecQuestions, auditFa
 返却の扱い:
 
 - `converged: true` → まず `specQuestions` が空であることを確認する（非空なら下記の `specQuestions` 処理を先に行い、仕様確定で修正が生じたら未収束として次セットへ回す）。空なら収束確定 → オーケストレーターが `{作業Dir}/plan.md` を読んで投稿する（計画レビューのため最終 QA は回さない）。`judgeDegraded: true` のときは未裁定のシナリオが残るため、投稿前にユーザーへ確認する（下記 `judgeDegraded`）
-- `converged: false` かつ `status: 'ok'`（3 ラウンド消化）→ 上限チェック: `records` の残指摘を要約提示して AskUserQuestion（続行 / 打ち切り / 中止。これまでに立った `auditFailed` / `*Degraded` があれば残指摘の要約に添える）。続行なら `startRound` を +3、`priorSummary` に経緯要約を入れ、**返却の `cleanStreak` も次セットの `args` に引き継いで**同じ scriptPath で再起動する（`startedAt` は再実測して渡す。`cleanStreak: 1` を引き継ぐと次セット round 1 が差分スコープ解除の確認ラウンドになり dry-twice 収束がセット境界を跨いで機能する）。打ち切りなら未収束のまま投稿（表記は「未収束で打ち切り」）。`auditFailed` / `*Degraded` は実行ごとに `false` から始まるため、前のセットで立ったものはオーケストレーターが控え、投稿前（収束・打ち切りのどちらでも）に下記の各項目の扱い（確認の要否・完了報告への明記）をそのまま適用する（打ち切って投稿を選んだ場合は、上限チェックでの提示が投稿前の確認を兼ねる）
+- `converged: false` かつ `status: 'ok'`（3 ラウンド消化）→ 上限チェック: `records` の直近ラウンドの採用内容（`adoptedItems`）と不採用（`rejected`）を要約提示して AskUserQuestion（続行 / 打ち切り / 中止。これまでに立った `auditFailed` / `*Degraded` があれば要約に添える）。続行なら `startRound` を +3、`priorSummary` に経緯要約 + 前セット最終ラウンドの採用修正内容（`records` 末尾の `adoptedItems`）を入れ、**返却の `cleanStreak` も次セットの `args` に引き継いで**同じ scriptPath で再起動する（`startedAt` は再実測して渡す。`cleanStreak: 1` を引き継ぐと次セット round 1 が差分スコープ解除の確認ラウンドになり dry-twice 収束がセット境界を跨いで機能する）。打ち切りなら未収束のまま投稿（表記は「未収束で打ち切り」）。`auditFailed` / `*Degraded` は実行ごとに `false` から始まるため、前のセットで立ったものはオーケストレーターが控え、投稿前（収束・打ち切りのどちらでも）に下記の各項目の扱い（確認の要否・完了報告への明記）をそのまま適用する（打ち切って投稿を選んだ場合は、上限チェックでの提示が投稿前の確認を兼ねる）
 - `specQuestions` が空でない → 裁定「仕様未定」の項目。オーケストレーターはまず、Issue・Jira の要件・`-p` 指示に答えが明記されていないかを確かめる。明記されていれば、その内容と出典を確定内容とし、完了報告にも書く。明記が無い・解釈が分かれる項目だけを AskUserQuestion でユーザーに確認する（推測で埋めない）。確定内容は `{作業Dir}/context.md`（追加指示）へ追記する。修正が必要になった場合は未収束として扱い、次セットで plan-editor が `plan.md` へ反映する
 - `auditFailed: true` → レンズ S の Breaker がセキュリティ監査（`security-audit.md` の書き出し）を完了できず、内蔵のセキュリティ観点のみで break された（監査の欠落）。完了報告に明記する
 - `breakerDegraded: true` → 一部の Breaker レンズ（S/C/O のいずれか）が失敗し、その観点の攻撃シナリオが生成されないまま収束扱いになった。未探索の攻撃観点が残る。計画レビューは最終 QA を持たずバックストップできないため、完了報告に明記し `plan.md` 投稿前にユーザーへ確認する（`auditFailed` / `judgeDegraded` と同型の劣化伝播）
@@ -479,4 +479,4 @@ return { converged, status, records, specQuestions: uniqueSpecQuestions, auditFa
 - **`anchor` の resolve 専用部分（Issue #157）**: `exec`（計画は実行できないため enum にも無い）・`args.scenarioIds` による `scenarioId` の機械的照合（plan は plan-editor の判断に任せる）・レビュワーの読み取り実行手順（作業ツリー指紋の前後一致の条件・実行範囲と時間の上限・外部副作用の禁止・`worktreeChanged` / `worktreeDirty` を含む）・`scenarioTally` / 最終 QA は持ち込まない。Judge が Breaker の `verified: fail` を `exec` に引き継ぐ経路も無い（BREAK スキーマに検証ステータスが無い）
 - **`TEST_NOTE`（テスト回数の上限と例外）**: resolve 専用。計画レビューはテストを実行しないため持ち込まない
 - **`records[].notes`**: plan-editor が要件の未確定点について決めた内容と、従わなかった要件外の指示の返却。resolve の修正役は、自分で決めた内容を `impl-notes.md` に書くため、雛形 B の `records` には持ち込まない（雛形 B は修正役の `notes` を返却に入れないので、従わなかった要件外の指示を `notes` にだけ書いた場合は完了報告に出ない）
-- **claude / codex 系の非対称**: plan は claude 系のみ（codex 経路を持たない）。resolve 側の雛形 C（`sir-codex-breaker`）は Codex 利用制限中のためレンズ分割せず単発のまま残る。この非対称は resolve 側同期ノートで管理する
+- **claude / codex 系の非対称**: plan の雛形は claude 系のみ（codex 系は SKILL.md のループで実行し、雛形を持たない）。resolve 側の雛形 C（`sir-codex-breaker`）は Codex 利用制限中のためレンズ分割せず単発のまま残る。この非対称は resolve 側同期ノートで管理する
