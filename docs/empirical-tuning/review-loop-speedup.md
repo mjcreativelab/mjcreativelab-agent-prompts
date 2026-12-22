@@ -376,3 +376,54 @@ Opus 化したレビュー役（#111）が過剰処理（サブエージェン�
 ### 段階 3 の判断
 
 段階 3（計画レビューの縮小など）に進むかは、上の実測を見て判断する。特に「旧規則なら非クリーン」のラウンドが多く、かつ確認ラウンド以降で `anchor: none` の Medium を見逃した形跡が無ければ、絞り込みが効いていると読める。
+
+## Opus 5.6 向けの見直し — opus 役の effort を medium から測り直す（2026-12-22 実装・実測待ち）
+
+resolve / sip の opus 役の effort をすべて `medium` にした。`medium` は Opus 5.6 の既定値で、最適と確かめた値ではなく測定の開始値（実測はまだ無い）。同じ変更で、テスト回数の上限・無人実行の明示・「確認できなかったこと」の返却をプロンプトに足した。根拠にした記事と判断の詳細は `docs/implementation-notes/2026-12-22-opus-5-6-prompt-alignment.md`。
+
+### 変更（effort）
+
+| 役割（`agent()` の label） | 変更前 | 変更後 |
+|---|---|---|
+| 設計役（`architect:design`）・設計整合レビュー（`architect:review`） | opus / max | opus / medium |
+| plan-editor（sip の `plan-editor:r*`） | opus / max | opus / medium |
+| claude 系レビュワー・Breaker・Judge バッチ（resolve 雛形 B・sip） | opus / high | opus / medium |
+| 独立 QA（`qa:*`。雛形 A・B・E） | opus / high | opus / medium |
+| 雛形 C の監査役（`security:audit`）・Breaker | opus / high | opus / medium |
+| 開発者（`dev:*`） | sonnet / high | 変更なし（未測定のまま据え置き） |
+| probe-cleanup | haiku（`effort` 指定なし） | 変更なし |
+
+変更前の値は、前の世代のモデルで決めたか、モデルを変えたときに据え置いたもの（Judge バッチ high = #113、発見役 high = #134、plan-editor max = #134 で維持、設計役・設計整合レビュー max = 役割別モデル配分の 2 節でも据え置き。独立 QA の high と雛形 C の high〔#142〕は Sonnet 役だったときの値で、Fable・Opus へ変えたときも据え置いた）。effort のレベルは同じ名前でもモデルごとに思考量が違うので、Opus 5.6 へ持ち越す根拠にならない。上の過去の節に残る effort の値は当時の記録で、現行値はこの表。
+
+開発者の sonnet / high も Sonnet 5.5 のときに決めた値で、`sonnet` の解決先が変わった環境では未測定。今回の依頼の対象が Opus 5.6 なので値は変えていない。`code-reviewer` / `code-reviewer-adversarial` も変えておらず（レビュー役・Breaker・miss-finder = max、cra の Judge バッチ = high）、同じ役でも resolve / sip と値が分かれている。
+
+### 変更（プロンプト。所要時間・収束に効きうるもの）
+
+- `TEST_NOTE`（resolve のテストを実行する役）: テストは 1 回実行し、コードを変えたときだけ再実行する。context.md（受け入れ基準・シナリオ・テスト方針・追加指示）が求める場合を除き、ベンチマークと新旧比較をしない。再現しにくい失敗と危険な変更は例外（確認はローカル・テスト環境の中で行う）
+- `UNATTENDED_NOTE`（resolve / sip の全役。probe-cleanup を除く）: 実行中は誰も質問に答えないので、尋ねず・待たずに役割を終える
+- 独立 QA: 自分で観測できない受け入れ基準を推測で合格にせず、不合格にして `openPoints`（必須フィールド）で返す。範囲外で気づいた作業は `outOfScope` で返す。合格条件にテスト方針の lint / 型チェックを含め（これまでは QA が実行するのに、合否での扱いが書かれていなかった）、変更前からの失敗（テスト・lint / 型チェック）は、不合格のまま `issues` ではなく `openPoints` で返す
+- 開発者（雛形 A）: 実装前のベースラインで、テストに加えてテスト方針の lint / 型チェックも 1 回実行し、既存の失敗をすぐ `impl-notes.md` に記録する（下の `testsPassed` が「変更前からの失敗」を見分ける根拠になる）
+- 修正役（開発者の fix・plan-editor）: 指摘の根拠を現在のコード・計画で確かめてから採否を決める。採用した指摘が求める箇所と、それに合わせる必要がある箇所（呼び出し元・テスト。計画では修正と矛盾する記述）だけを変える
+- 修正役の `testsPassed`: 今回の変更が壊したテスト・lint / 型チェックだけで判定し、変更前からの失敗（`impl-notes.md` に記録があるもの）では false にしない（レビューループが `tests-failing` で止まる場面が減る。最終 QA は不合格のまま `openPoints` で返す）
+- 雛形 A: 開発者が却下した QA 指摘（`qaRejected`）を以降の再検証 QA に渡し、`qa-failed` の返却にも入れる（後の修正ラウンドで採用された指摘は外す）
+- Judge: 「~3 分」は 1 回の探索の目安であってバッチ全体の制限時間ではない、と書き直した（バッチ内の全件を裁定させる）。プロジェクト固有基準に依拠する反例 / 攻撃シナリオでは、その基準の出典ファイルも開く
+- context.md の「追加指示」: `-p` の指示と、資料の食い違い・仕様未定について確定した内容は、ほかの節と食い違うときに優先する（resolve の QA は手順 1 でも同じ指示を受ける）
+
+### 採取予定（次回 dogfooding）
+
+- transcript のモデルメタ（opus 役が Opus 5.6 で動いていること。開発者の `sonnet` の解決先も記録する）
+- 収束ラウンド数・総時間・総トークン（#134 節・#157 節と同じ Issue 規模で比較）
+- 包括ラウンドの指摘数と、確認ラウンドで追加検出された指摘の数（発見役の取りこぼしの兆候）
+- Judge の dismissed 率、fix / plan-editor の不採用率（裁定と指摘の精度の代理指標）
+- 設計整合レビューの指摘数、QA 不合格率・QA 修正回数、`qaRejected` の件数、`tests-failing` で止まった回数
+- QA の `openPoints` の件数と、`openPoints` だけで不合格になった回数（自動コミットが止まる頻度）。そのうち、変更前からの lint / 型チェックの失敗だけが理由だった回数（合格条件に含めた影響）
+- plan-editor の `records[].notes` の件数（要件が決めていない点を自分で決めた回数）
+- 開発者・QA が同じテストを再実行した回数（`TEST_NOTE` が効いているか）と、質問・許可待ちで止まった `agent()` の有無（`UNATTENDED_NOTE` が効いているか）
+- `RESTRAINT_NOTE` が Opus 5.6 でも要るか（上の「Opus 過剰処理の抑制ノート」節の採取項目を Opus 5.6 で取り、外すかどうかはその結果で決める。今回は文面を変えていない）
+- Breaker（特にレンズ S・雛形 C の監査役）の拒否・中断の有無（`breakerDegraded` / `auditFailed` / agent-failed の発生率。Opus 5.6 の安全分類器は cyber を対象に含む〔`claude-api` スキル同梱の移行ガイドの記載〕）
+
+### 切り戻し
+
+- 劣化が見えた役だけ、その `agent()` の `effort` を 1 段上げて測り直し、結果をこの台帳に書く。役ごとに独立したレバーで、`reviewModel` とも独立
+- `TEST_NOTE` / `UNATTENDED_NOTE` は、該当プロンプトから参照を外せば元の挙動に戻る（定義数と適用数の数え方は CLAUDE.md「スキル改修時の注意」）
+- プロンプト文言と `effort` を変えたため、この変更より前に始めた run への `resumeFromRunId` は、最初の `agent()` からキャッシュが一致せず再実行になる（新しい run では普通に有効）
